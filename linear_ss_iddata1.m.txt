@@ -1,0 +1,121 @@
+clear; clc; close all;
+
+% Load data iddata
+load iddata1;      % menghasilkan variabel z1
+z = z1;
+
+% Hilangkan offset/trend data
+z = detrend(z);
+
+% Informasi data
+Ts = z.Ts;
+N  = size(z.OutputData, 1);
+ny = size(z.OutputData, 2);
+nu = size(z.InputData, 2);
+
+fprintf('\n===== INFORMASI DATA =====\n');
+fprintf('Jumlah sampel : %d\n', N);
+fprintf('Sample time   : %.4f s\n', Ts);
+fprintf('Jumlah input  : %d\n', nu);
+fprintf('Jumlah output : %d\n', ny);
+
+% Bagi data menjadi data estimasi dan validasi
+N_est = floor(0.7 * N);
+
+z_est = z(1:N_est);
+z_val = z(N_est+1:end);
+
+fprintf('\nData estimasi : %d sampel\n', N_est);
+fprintf('Data validasi : %d sampel\n', N - N_est);
+
+% Identifikasi model state-space linier
+% Bentuk model:
+
+
+order_list = 1:8;
+fit_order = zeros(length(order_list), 1);
+model_n4sid = cell(length(order_list), 1);
+
+fprintf('\n===== PEMILIHAN ORDE MODEL =====\n');
+
+for i = 1:length(order_list)
+
+    nx = order_list(i);
+
+    try
+        % Estimasi awal menggunakan N4SID
+        model_n4sid{i} = n4sid(z_est, nx, ...
+            'Ts', Ts, ...
+            'Feedthrough', false, ...
+            'DisturbanceModel', 'estimate');
+
+        % Validasi model
+        [~, fit_temp] = compare(z_val, model_n4sid{i});
+        fit_order(i) = mean(fit_temp);
+
+        fprintf('Orde %d -> Fit validasi = %.2f %%\n', nx, fit_order(i));
+
+    catch
+        fprintf('Orde %d gagal diestimasi.\n', nx);
+        fit_order(i) = -Inf;
+    end
+end
+
+% Pilih orde terbaik
+[fit_best_n4sid, idx_best] = max(fit_order);
+nx_best = order_list(idx_best);
+
+fprintf('\nOrde terbaik berdasarkan validasi = %d\n', nx_best);
+fprintf('Fit awal N4SID terbaik = %.2f %%\n', fit_best_n4sid);
+
+sys_init = model_n4sid{idx_best};
+
+% Refinement model menggunakan ssest
+opt_ss = ssestOptions;
+opt_ss.Display = 'on';
+opt_ss.Focus = 'simulation';
+opt_ss.SearchOptions.MaxIterations = 100;
+
+sys_ss = ssest(z_est, sys_init, opt_ss);
+
+% Validasi model akhir
+[~, fit_ss] = compare(z_val, sys_ss);
+fit_ss_mean = mean(fit_ss);
+
+fprintf('\n===== HASIL LINEAR STATE-SPACE =====\n');
+fprintf('Orde model terbaik = %d\n', nx_best);
+fprintf('Fit validasi akhir = %.2f %%\n', fit_ss_mean);
+
+% matriks state-space
+[A, B, C, D] = ssdata(sys_ss);
+
+disp('Matriks A = ');
+disp(A);
+
+disp('Matriks B = ');
+disp(B);
+
+disp('Matriks C = ');
+disp(C);
+
+disp('Matriks D = ');
+disp(D);
+
+% Analisis stabilitas
+pole_ss = eig(A);
+
+disp('Pole / eigenvalue model = ');
+disp(pole_ss);
+
+if all(abs(pole_ss) < 1)
+    disp('Kesimpulan stabilitas: Model stabil karena semua |pole| < 1.');
+else
+    disp('Kesimpulan stabilitas: Model tidak stabil karena terdapat |pole| >= 1.');
+end
+
+% Plot
+figure('Color', 'w');
+compare(z_val, sys_ss);
+title(sprintf('Validasi Linear State-Space Model - Fit %.2f %%', fit_ss_mean));
+
+exportgraphics(gcf, 'validasi_linear_state_space.png', 'Resolution', 300);

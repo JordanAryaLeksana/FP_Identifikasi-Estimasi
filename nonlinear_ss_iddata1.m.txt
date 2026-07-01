@@ -1,0 +1,152 @@
+clear; clc; close all;
+rng(1);
+
+% Load data iddata
+load iddata1;      % menghasilkan variabel z1
+z = z1;
+
+% Hilangkan offset/trend data
+z = detrend(z);
+
+% Informasi data
+Ts = z.Ts;
+N  = size(z.OutputData, 1);
+ny = size(z.OutputData, 2);
+nu = size(z.InputData, 2);
+
+fprintf('\n===== INFORMASI DATA =====\n');
+fprintf('Jumlah sampel : %d\n', N);
+fprintf('Sample time   : %.4f s\n', Ts);
+fprintf('Jumlah input  : %d\n', nu);
+fprintf('Jumlah output : %d\n', ny);
+
+% Bagi data menjadi data estimasi dan validasi
+N_est = floor(0.7 * N);
+
+z_est = z(1:N_est);
+z_val = z(N_est+1:end);
+
+fprintf('\nData estimasi : %d sampel\n', N_est);
+fprintf('Data validasi : %d sampel\n', N - N_est);
+
+% Definisi model nonlinear state-space
+% Untuk data SISO:
+% x(k) = y(k)
+
+nx = 1;    % jumlah state
+nss = idNeuralStateSpace(nx, ...
+    NumInputs = nu, ...
+    NumOutputs = ny, ...
+    Ts = Ts);
+
+% Membuat neural network untuk fungsi state
+
+nss.StateNetwork = createMLPNetwork(nss, 'state', ...
+    LayerSizes = [16 16], ...
+    Activations = "tanh", ...
+    WeightsInitializer = "glorot", ...
+    BiasInitializer = "zeros");
+
+fprintf('\n===== STRUKTUR NONLINEAR STATE-SPACE =====\n');
+summary(nss.StateNetwork);
+
+% Training nonlinear state-space model
+opt_nss = nssTrainingOptions("adam");
+opt_nss.MaxEpochs = 200;
+opt_nss.LearnRate = 0.005;
+opt_nss.InputInterSample = "zoh";
+
+fprintf('\n===== TRAINING NONLINEAR STATE-SPACE =====\n');
+
+nss_est = nlssest(z_est, nss, opt_nss);
+
+% Validasi model nonlinear state-space
+u_val = z_val.InputData;
+y_val = z_val.OutputData;
+N_val = size(y_val, 1);
+
+t_val = (0:N_val-1)' * Ts;
+
+% Nama input untuk timetable
+input_names = matlab.lang.makeValidName(cellstr(z.InputName));
+
+Utt = array2timetable(u_val, ...
+    'RowTimes', seconds(t_val), ...
+    'VariableNames', input_names);
+
+% Initial condition menggunakan output pertama data validasi
+x0 = y_val(1, 1);
+
+simOpt = simOptions('InitialCondition', x0);
+
+% Simulasi model nonlinear state-space
+y_nss_tt = sim(nss_est, Utt, simOpt);
+
+% Konversi hasil simulasi menjadi array
+if istimetable(y_nss_tt)
+    y_nss = y_nss_tt.Variables;
+else
+    y_nss = y_nss_tt;
+end
+
+% Hitung fit percentage
+fit_nss = 100 * (1 - norm(y_val(:,1) - y_nss(:,1)) / ...
+    norm(y_val(:,1) - mean(y_val(:,1))));
+
+fprintf('\n===== HASIL NONLINEAR STATE-SPACE =====\n');
+fprintf('Jumlah state       = %d\n', nx);
+fprintf('Fit validasi model = %.2f %%\n', fit_nss);
+
+% Plot hasil validasi
+figure('Color', 'w', 'Position', [100 100 1000 500]);
+
+plot(t_val, y_val(:,1), 'LineWidth', 1.5); 
+hold on;
+plot(t_val, y_nss(:,1), '--', 'LineWidth', 1.5);
+
+grid on;
+xlabel('Waktu (s)', 'FontWeight', 'bold');
+ylabel('Output', 'FontWeight', 'bold');
+title(sprintf('Validasi Nonlinear State-Space Model - Fit %.2f %%', fit_nss));
+legend('Data Validasi', 'Nonlinear State-Space', 'Location', 'best');
+
+exportgraphics(gcf, 'validasi_nonlinear_state_space.png', 'Resolution', 300);
+
+% Analisis lokal melalui linearisasi
+
+x_op = mean(z_est.OutputData(:,1));
+u_op = mean(z_est.InputData, 1);
+
+try
+    sys_nss_lin = linearize(nss_est, x_op, u_op);
+
+    [A_nss, B_nss, C_nss, D_nss] = ssdata(sys_nss_lin);
+    pole_nss = eig(A_nss);
+
+    fprintf('\n===== LINEARISASI MODEL NONLINEAR =====\n');
+
+    disp('A_nss = ');
+    disp(A_nss);
+
+    disp('B_nss = ');
+    disp(B_nss);
+
+    disp('C_nss = ');
+    disp(C_nss);
+
+    disp('D_nss = ');
+    disp(D_nss);
+
+    disp('Pole / eigenvalue hasil linearisasi = ');
+    disp(pole_nss);
+
+    if all(abs(pole_nss) < 1)
+        disp('Kesimpulan stabilitas lokal: Model stabil di sekitar operating point.');
+    else
+        disp('Kesimpulan stabilitas lokal: Model tidak stabil di sekitar operating point.');
+    end
+
+catch ME
+    fprintf('\nLinearisasi gagal dilakukan.\n');
+    fprintf('Pesan error: %s\n', ME.message);
+end
